@@ -560,6 +560,8 @@ struct battery_chg_dev {
 	struct work_struct		usb_type_work;
 	struct work_struct		battery_check_work;
 	struct work_struct		notify_blankstate_work;
+	struct delayed_work		usb_offline_debounce_work;
+	unsigned long			usb_online_until_jiffies;
 	int				fake_soc;
 	bool				block_tx;
 	bool				ship_mode_en;

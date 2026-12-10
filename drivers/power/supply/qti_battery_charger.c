@@ -642,6 +642,20 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 
 static struct power_supply_desc usb_psy_desc;
 
+static void usb_offline_debounce_work_fn(struct work_struct *work)
+{
+	struct battery_chg_dev *bcdev = container_of(work,
+					struct battery_chg_dev,
+					usb_offline_debounce_work.work);
+	struct psy_state *usb_pst = &bcdev->psy_list[PSY_TYPE_USB];
+	struct psy_state *batt_pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
+
+	if (usb_pst->psy)
+		power_supply_changed(usb_pst->psy);
+	if (batt_pst->psy)
+		power_supply_changed(batt_pst->psy);
+}
+
 static void battery_chg_update_usb_type_work(struct work_struct *work)
 {
 	struct battery_chg_dev *bcdev = container_of(work,
@@ -964,6 +978,14 @@ int wls_psy_get_prop(struct power_supply *psy,
 	pval->intval = pst->prop[prop_id];
 
 	if (prop == POWER_SUPPLY_PROP_ONLINE) {
+		if (pval->intval == 1) {
+			bcdev->usb_online_until_jiffies = jiffies + msecs_to_jiffies(1500);
+			cancel_delayed_work(&bcdev->usb_offline_debounce_work);
+		} else if (time_before(jiffies, bcdev->usb_online_until_jiffies)) {
+			pval->intval = 1;
+			mod_delayed_work(system_wq, &bcdev->usb_offline_debounce_work,
+					 bcdev->usb_online_until_jiffies - jiffies + 1);
+		}
 		if (pval->intval == 1 && bcdev->report_power_absent)
 			pval->intval = 0;
 		if (bcdev->debug_work_en == 0 && pval->intval == 1)
@@ -1125,6 +1147,14 @@ int usb_psy_get_prop(struct power_supply *psy,
 		pval->intval = DIV_ROUND_CLOSEST((int)pval->intval, 10);
 
 	if (prop == POWER_SUPPLY_PROP_ONLINE) {
+		if (pval->intval == 1) {
+			bcdev->usb_online_until_jiffies = jiffies + msecs_to_jiffies(1500);
+			cancel_delayed_work(&bcdev->usb_offline_debounce_work);
+		} else if (time_before(jiffies, bcdev->usb_online_until_jiffies)) {
+			pval->intval = 1;
+			mod_delayed_work(system_wq, &bcdev->usb_offline_debounce_work,
+					 bcdev->usb_online_until_jiffies - jiffies + 1);
+		}
 		if (pval->intval == 1 && bcdev->report_power_absent)
 			pval->intval = 0;
 #if defined(CONFIG_ANTI_BURN_DETECT)
@@ -1411,6 +1441,10 @@ static int battery_psy_get_prop(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_STATUS:
 		pval->intval = pst->prop[prop_id];
+		if ((pval->intval == POWER_SUPPLY_STATUS_DISCHARGING ||
+		     pval->intval == POWER_SUPPLY_STATUS_NOT_CHARGING) &&
+		    time_before(jiffies, bcdev->usb_online_until_jiffies))
+			pval->intval = POWER_SUPPLY_STATUS_CHARGING;
 		/* report discharging to user space to shutdown device */
 		if (pval->intval == POWER_SUPPLY_STATUS_CHARGING &&
 			bcdev->report_power_absent)
@@ -3057,6 +3091,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	init_completion(&bcdev->fw_update_ack);
 	INIT_WORK(&bcdev->subsys_up_work, battery_chg_subsys_up_work);
 	INIT_WORK(&bcdev->usb_type_work, battery_chg_update_usb_type_work);
+	INIT_DELAYED_WORK(&bcdev->usb_offline_debounce_work, usb_offline_debounce_work_fn);
 	INIT_WORK(&bcdev->battery_check_work, battery_chg_check_status_work);
 	INIT_WORK(&bcdev->pen_notifier_work, pen_charge_notifier_work);
 	INIT_WORK(&bcdev->current_battery_level_notifier_work, current_battery_level_notifier_work);
@@ -3189,6 +3224,7 @@ error:
 
 	pmic_glink_unregister_client(bcdev->client);
 	cancel_work_sync(&bcdev->usb_type_work);
+	cancel_delayed_work_sync(&bcdev->usb_offline_debounce_work);
 	cancel_work_sync(&bcdev->subsys_up_work);
 	cancel_work_sync(&bcdev->battery_check_work);
 	complete(&bcdev->ack);
@@ -3219,6 +3255,7 @@ static int battery_chg_remove(struct platform_device *pdev)
 	pmic_glink_unregister_client(bcdev->client);
 	cancel_work_sync(&bcdev->subsys_up_work);
 	cancel_work_sync(&bcdev->usb_type_work);
+	cancel_delayed_work_sync(&bcdev->usb_offline_debounce_work);
 	cancel_work_sync(&bcdev->battery_check_work);
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
 	unregister_reboot_notifier(&bcdev->shutdown_notifier);

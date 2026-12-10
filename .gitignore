@@ -174,3 +174,17 @@ sphinx_*/
 
 # Rust analyzer configuration
 /rust-project.json
+
+# Local build scripts, toolchains, and KSU/SuSFS artifacts
+/build.sh
+/build_modules.sh
+/AnyKernel3/
+/KernelSU/
+/drivers/kernelsu
+/toolchains/
+/out/
+/fs/susfs.c
+/include/linux/susfs.h
+/include/linux/susfs_def.h
+/arch/arm64/configs/ksu_susfs.config
+*.orig
